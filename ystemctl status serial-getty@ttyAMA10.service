@@ -1,0 +1,14 @@
+[0;1;32m●[0m serial-getty@ttyAMA10.service - Serial Getty on ttyAMA10
+     Loaded: loaded (]8;;file://raspberrypi/lib/systemd/system/serial-getty@.service/lib/systemd/system/serial-getty@.service]8;;; enabled-runtime; preset: [0;1;32menabled[0m)
+     Active: [0;1;32mactive (running)[0m since Fri 2026-04-17 18:59:49 CST; 12s ago
+       Docs: ]8;;man:agetty(8)man:agetty(8)]8;;
+             ]8;;man:systemd-getty-generator(8)man:systemd-getty-generator(8)]8;;
+             ]8;;https://0pointer.de/blog/projects/serial-console.htmlhttps://0pointer.de/blog/projects/serial-console.html]8;;
+   Main PID: 5169 (agetty)
+      Tasks: 1 (limit: 9252)
+        CPU: 33ms
+     CGroup: /system.slice/system-serial\x2dgetty.slice/serial-getty@ttyAMA10.service
+             └─[0;38;5;245m5169 /sbin/agetty -o "-p -- \\u" --keep-baud 115200,57600,38400,9600 - vt220[0m
+
+Apr 17 18:59:49 raspberrypi systemd[1]: Started serial-getty@ttyAMA10.service - Serial Getty on ttyAMA10.
+Apr 17 18:59:55 raspberrypi agetty[5169]: [0;1;31m[0;1;39m[0;1;31mttyAMA10: input overrun[0m

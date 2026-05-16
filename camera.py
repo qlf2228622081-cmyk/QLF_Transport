@@ -25,7 +25,7 @@ class VideoStream:
     """
     
     def __init__(self, camera_id: int = 0, width: int = 640, height: int = 480, 
-                 fps: int = 20, buffer_size: int = 2):
+                 fps: int = 20, buffer_size: int = 2, fourcc: str = "MJPG"):
         """
         初始化视频流
         
@@ -35,12 +35,14 @@ class VideoStream:
             height: 画面高度
             fps: 目标帧率
             buffer_size: 缓冲区大小
+            fourcc: 视频编码格式
         """
         self.camera_id = camera_id
         self.width = width
         self.height = height
         self.fps = fps
         self.buffer_size = buffer_size
+        self.fourcc = fourcc
         
         # 视频流属性
         self.cap: Optional[cv2.VideoCapture] = None
@@ -76,7 +78,9 @@ class VideoStream:
                 print(f"[Camera] Error: Cannot open camera {self.camera_id}")
                 return False
             
-            # 设置分辨率
+            # 设置摄像头参数
+            if self.fourcc:
+                self.cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*self.fourcc))
             self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)
             self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self.height)
             self.cap.set(cv2.CAP_PROP_FPS, self.fps)
@@ -91,12 +95,15 @@ class VideoStream:
             self.frame = frame
             
             # 启动采集线程
+            self.start_time = time.time()
             self.running = True
             self.thread = threading.Thread(target=self._capture_loop, daemon=True)
             self.thread.start()
-            
-            self.start_time = time.time()
-            print(f"[Camera] Started: {self.width}x{self.height} @ {self.fps}fps")
+
+            print(
+                f"[Camera] Started: {self.width}x{self.height} @ "
+                f"{self.fps}fps, fourcc={self.fourcc}, buffer={self.buffer_size}"
+            )
             return True
             
         except Exception as e:
@@ -216,4 +223,3 @@ class CameraPreview:
         """切换显示开关"""
         self.enabled = not self.enabled
         return self.enabled
-

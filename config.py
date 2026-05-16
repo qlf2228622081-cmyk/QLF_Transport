@@ -33,6 +33,40 @@ class CameraConfig:
 
 
 # ════════════════════════════════════════════════════════════════════
+# 相机标定配置
+# ════════════════════════════════════════════════════════════════════
+class CalibrationConfig:
+    """相机畸变矫正标定配置"""
+    CHESSBOARD_SIZE = (10, 7)             # 棋盘格内角点数量
+    SQUARE_SIZE_MM = 15.0                # 棋盘格单格边长(mm)
+    IMAGE_DIR = "Calibrate_Images"       # 标定图片目录
+    IMAGE_EXTENSIONS = (".jpg", ".jpeg", ".png")
+    OUTPUT_FILE = "camera_calibration.npz"
+    MIN_VALID_IMAGES = 8                 # 最少有效标定图片数量
+    MAX_REPROJECTION_ERROR = 1.0         # 最大允许重投影误差(像素)
+
+
+# ════════════════════════════════════════════════════════════════════
+# 视觉运行配置
+# ════════════════════════════════════════════════════════════════════
+class VisionRuntimeConfig:
+    """像素闭环运行配置"""
+    EXPECTED_WIDTH = 640                 # 运行期望画面宽度
+    EXPECTED_HEIGHT = 480                # 运行期望画面高度
+    CENTER_X = 320                       # 下位机像素中心X
+    CENTER_Y = 240                       # 下位机像素中心Y
+    DEBUG_OVERLAY = True                 # Web画面调试叠加层
+    MAX_COORD_JUMP = 120                 # 单帧最大允许坐标跳变(像素)
+    TARGET_LOST_RESET_FRAMES = 10        # 连续丢目标后重置滤波
+    INITIAL_STABLE_FRAMES = 3            # 模式切换/重置后首发前所需稳定帧数
+    INITIAL_STABLE_TOLERANCE = 40        # 连续稳定帧允许的最大坐标差(像素)
+    Z_DEADZONE = 2                       # z像素差死区
+    Z_LIMIT = 200                        # z像素差限幅
+    LOG_BOOT_EVENTS = True               # 是否记录启动阶段耗时日志
+    BOOT_LOG_DIR = "logs"                # 启动日志目录
+
+
+# ════════════════════════════════════════════════════════════════════
 # 颜色HSV阈值配置
 # ════════════════════════════════════════════════════════════════════
 class ColorHSV:
@@ -182,4 +216,3 @@ COLOR_HSV = {
 
 COLOR_CODE_MAP = {'red': 1, 'green': 2, 'blue': 3}
 COLOR_LIST = ['red', 'green', 'blue']
-
