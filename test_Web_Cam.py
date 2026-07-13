@@ -6,6 +6,7 @@ import numpy as np
 import serial
 import threading
 import time
+import json
 from datetime import datetime
 from pathlib import Path
 from flask import Flask, Response, request, jsonify
@@ -229,7 +230,7 @@ runtime_state = {
 }
 
 
-TRACKING_UNITS = {1, 2, 3, 4, 5, 8}
+TRACKING_UNITS = {1, 2, 3, 4, 5, 6, 8}
 
 
 def needs_target_tracking(current_unit):
@@ -628,8 +629,69 @@ def stop_serial_threads():
     serial_rx_thread = None
     serial_tx_thread = None
 
+# ---- 在线调参系统 ----
+params = {
+    # ---- HoughCircles 圆环检测 (影响 unit=3/5/6) ----
+    'hc_param1': 100,
+    'hc_param2': 0.95,
+    'hc_minRadius': 15,
+    'hc_maxRadius': 70,
+    'hc_minDist': 50,
+    # ---- 红色 HSV(两段) ----
+    'red1_H_low': 156, 'red1_H_high': 180,
+    'red1_S_low': 60,  'red1_S_high': 255,
+    'red1_V_low': 60,  'red1_V_high': 255,
+    'red2_H_low': 0,   'red2_H_high': 6,
+    'red2_S_low': 60,  'red2_S_high': 255,
+    'red2_V_low': 60,  'red2_V_high': 255,
+    # ---- 蓝色 HSV ----
+    'blue_H_low': 100, 'blue_H_high': 124,
+    'blue_S_low': 100, 'blue_S_high': 255,
+    'blue_V_low': 45,  'blue_V_high': 255,
+    # ---- 绿色 HSV ----
+    'green_H_low': 38,  'green_H_high': 90,
+    'green_S_low': 80,  'green_S_high': 255,
+    'green_V_low': 45,  'green_V_high': 255,
+    # ---- 各模式最小面积阈值 ----
+    'size_1': 2000,
+    'size_2': 4000,
+    'size_4': 3000,
+    'size_8': 2000,
+}
+
+# 粗校准中间环坐标（供 unit=6 色环细校准做空间约束）
+coarse_cx = None
+coarse_cy = None
+
+# 用户调参持久化文件
+PARAMS_FILE = Path("user_params.json")
+
+
+def save_params():
+    try:
+        with open(PARAMS_FILE, "w", encoding="utf-8") as f:
+            json.dump(params, f, indent=2)
+    except Exception as e:
+        print(f"[Params] 保存失败: {e}")
+
+
+def load_params():
+    if PARAMS_FILE.exists():
+        try:
+            with open(PARAMS_FILE, "r", encoding="utf-8") as f:
+                saved = json.load(f)
+            for k in saved:
+                if k in params:
+                    params[k] = saved[k]
+            print(f"[Params] 已载入用户保存参数 ({PARAMS_FILE})")
+        except Exception as e:
+            print(f"[Params] 载入失败: {e}")
+    else:
+        print(f"[Params] 未找到用户参数文件，使用默认值")
+
+
 # ==========================================
-# 4. 视觉处理函数 (保留原逻辑，删除 imshow)
+# 4. 视觉处理函数
 # ==========================================
 # 1. 专门负责“洗菜炒菜”的预处理函数
 def preprocess_image(img):
@@ -642,22 +704,25 @@ def preprocess_image(img):
 
 # 2. 专门负责“挑豆子”的颜色寻找函数（注意它的第一个参数变成了 erode_hsv）
 def find_color_center(erode_hsv, color, size_code):
-    color_dist = {
-        'red': {'Lower1': np.array([156, 60, 60]), 'Upper1': np.array([180, 255, 255]),
-                'Lower2': np.array([0, 60, 60]), 'Upper2': np.array([6, 255, 255])},
-        'blue': {'Lower': np.array([100, 100, 45]), 'Upper': np.array([124, 255, 255])},
-        'green': {'Lower': np.array([38, 80, 45]), 'Upper': np.array([90, 255, 255])}
-    }
-    
     if erode_hsv is None:
         return None, None
         
     if color == 'red':
-        mask1 = cv2.inRange(erode_hsv, color_dist[color]['Lower1'], color_dist[color]['Upper1'])
-        mask2 = cv2.inRange(erode_hsv, color_dist[color]['Lower2'], color_dist[color]['Upper2'])
+        mask1 = cv2.inRange(erode_hsv,
+            np.array([params['red1_H_low'], params['red1_S_low'], params['red1_V_low']], dtype=np.uint8),
+            np.array([params['red1_H_high'], params['red1_S_high'], params['red1_V_high']], dtype=np.uint8))
+        mask2 = cv2.inRange(erode_hsv,
+            np.array([params['red2_H_low'], params['red2_S_low'], params['red2_V_low']], dtype=np.uint8),
+            np.array([params['red2_H_high'], params['red2_S_high'], params['red2_V_high']], dtype=np.uint8))
         mask = mask1 + mask2
+    elif color == 'blue':
+        mask = cv2.inRange(erode_hsv,
+            np.array([params['blue_H_low'], params['blue_S_low'], params['blue_V_low']], dtype=np.uint8),
+            np.array([params['blue_H_high'], params['blue_S_high'], params['blue_V_high']], dtype=np.uint8))
     else:
-        mask = cv2.inRange(erode_hsv, color_dist[color]['Lower'], color_dist[color]['Upper'])
+        mask = cv2.inRange(erode_hsv,
+            np.array([params['green_H_low'], params['green_S_low'], params['green_V_low']], dtype=np.uint8),
+            np.array([params['green_H_high'], params['green_S_high'], params['green_V_high']], dtype=np.uint8))
         
     cnts = cv2.findContours(mask.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)[-2]
     if len(cnts) > 0:
@@ -684,7 +749,7 @@ def color_circle_position(img):
     eqal_img = cv2.GaussianBlur(eqal_img, (7, 7), 3, 3)
     retval, threshold_img = cv2.threshold(eqal_img, 70, 255, cv2.THRESH_BINARY)
     threshold_img = cv2.GaussianBlur(threshold_img, (9, 9), 3, 3)
-    circles = cv2.HoughCircles(threshold_img, cv2.HOUGH_GRADIENT_ALT, 1.5, 50, param1=100, param2=0.95, minRadius=15, maxRadius=50)
+    circles = cv2.HoughCircles(threshold_img, cv2.HOUGH_GRADIENT_ALT, 1.5, params['hc_minDist'], param1=params['hc_param1'], param2=params['hc_param2'], minRadius=params['hc_minRadius'], maxRadius=params['hc_maxRadius'])
 
     try:
         if len(circles[0]) == 3:
@@ -711,6 +776,37 @@ def Judgeorder(qx1, qx2, qx3):
     elif sorted_indices == [0, 2, 1]: return 0x05
     elif sorted_indices == [0, 1, 2]: return 0x06
 
+
+def find_best_circle(img):
+    """unit=6 细校准：找最佳圆环中心"""
+    if img is None:
+        return None, None
+    erode_hsv = cv2.erode(img, None, iterations=2)
+    kernel = np.ones((7, 7), np.uint8)
+    diRange_hsv = cv2.dilate(erode_hsv, kernel, 1)
+    gray_img = cv2.cvtColor(diRange_hsv, cv2.COLOR_BGR2GRAY)
+    kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (5, 5))
+    gradient = cv2.morphologyEx(gray_img, cv2.MORPH_GRADIENT, kernel)
+    result = cv2.GaussianBlur(gradient, (7, 7), 3, 3)
+    eqal_img = cv2.convertScaleAbs(result, alpha=4, beta=0)
+    eqal_img = cv2.GaussianBlur(eqal_img, (7, 7), 3, 3)
+    retval, threshold_img = cv2.threshold(eqal_img, 70, 255, cv2.THRESH_BINARY)
+    threshold_img = cv2.GaussianBlur(threshold_img, (9, 9), 3, 3)
+    circles = cv2.HoughCircles(threshold_img, cv2.HOUGH_GRADIENT_ALT, 1.5,
+                                params['hc_minDist'],
+                                param1=params['hc_param1'],
+                                param2=params['hc_param2'],
+                                minRadius=params['hc_minRadius'],
+                                maxRadius=params['hc_maxRadius'])
+    if circles is not None and len(circles[0]) > 0:
+        best = circles[0][0]
+        cx, cy, r = int(best[0]), int(best[1]), int(best[2])
+        cv2.circle(img, (cx, cy), r, (0, 0, 255), 2)
+        cv2.circle(img, (cx, cy), 2, (255, 0, 0), 2)
+        return cx, cy
+    return None, None
+
+
 # ==========================================
 # 5. Flask Web 推流服务
 # ==========================================
@@ -732,6 +828,7 @@ def index():
                 .mode1 { background:#1e90ff; }
                 .mode2 { background:#32cd32; }
                 .mode3 { background:#ffa500; }
+                .mode6 { background:#00bcd4; }
                 .mode4 { background:#8a2be2; }
                 .mode5 { background:#ff1493; }
                 .mode8 { background:#ff4500; }
@@ -747,26 +844,115 @@ def index():
                             '当前模式 unit=' + d.unit + ' , target=' + d.unit_target;
                     }).catch(err => console.log(err));
                 }
+                function updateParam(key, val) {
+                    document.getElementById('v_' + key).innerText = val;
+                    fetch('/set_param', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ key: key, value: val })
+                    }).catch(err => console.log(err));
+                }
+                function saveParamsBtn() {
+                    fetch('/save_params', { method: 'POST' })
+                        .then(r => r.json())
+                        .then(d => alert('参数已保存到 ' + d.file))
+                        .catch(err => console.log(err));
+                }
+                function resetParamsBtn() {
+                    if (confirm('确定恢复默认参数？')) {
+                        fetch('/reset_params', { method: 'POST' })
+                            .then(r => r.json())
+                            .then(d => { loadParams(); alert('已恢复默认参数'); })
+                            .catch(err => console.log(err));
+                    }
+                }
+                function loadParams() {
+                    fetch('/get_params').then(r => r.json()).then(d => {
+                        for (var k in d) {
+                            var el = document.getElementById(k);
+                            var vl = document.getElementById('v_' + k);
+                            if (el) el.value = d[k];
+                            if (vl) vl.innerText = d[k];
+                        }
+                    });
+                }
+                window.onload = function(){ loadParams(); };
             </script>
         </head>
         <body>
-            <h2>Transport Vision< - Active</h2>
+            <h2>Transport Vision - Active</h2>
             <div id="status" style="margin-bottom:10px;">
                 当前模式 unit=0 , target=0
             </div>
 
             <div style="margin-bottom:10px;">
                 <button class="idle" onclick="setMode(0,0)">空闲 (unit=0)</button>
-                <button class="mode1" onclick="setMode(1,0)">模式1: 三色平均 (unit=1)</button>
+                <button class="mode1" onclick="setMode(1,0)">模式1: 物料盘三色平均 (unit=1)</button>
                 <button class="mode2" onclick="setMode(2,1)">模式2: 单色识别-红 (2,1)</button>
                 <button class="mode2" onclick="setMode(2,2)">模式2: 单色识别-绿 (2,2)</button>
                 <button class="mode2" onclick="setMode(2,3)">模式2: 单色识别-蓝 (2,3)</button>
-                <button class="mode3" onclick="setMode(3,0)">模式3: 三环定位 (unit=3)</button>
-                <button class="mode4" onclick="setMode(4,0)">模式4: 另一三环 (unit=4)</button>
-                <button class="mode5" onclick="setMode(5,0)">模式5: 三环平均 (unit=5)</button>
-                <button class="mode8" onclick="setMode(8,0)">模式8: 排列+倾角 (unit=8)</button>
+                <button class="mode3" onclick="setMode(3,0)">模式3: 色环粗定位 (unit=3)</button>
+                <button class="mode6" onclick="setMode(6,0)">模式6: 色环细校准 (unit=6)</button>
+                <button class="mode4" onclick="setMode(4,0)">模式4: 码垛定位 (unit=4)</button>
+                <button class="mode5" onclick="setMode(5,0)">模式5: 色环中心平均 (unit=5)</button>
+                <button class="mode8" onclick="setMode(8,0)">模式8: 抓取校准+排序 (unit=8)</button>
             </div>
-
+            <details id="tuning" style="margin:10px auto; max-width:640px; text-align:left;">
+                <summary style="font-size:18px; color:#0f0; cursor:pointer;">🔧 现场调参面板 (点击展开)</summary>
+                <div id=panel style="padding:10px; background:#111; border-radius:8px; max-height:70vh; overflow-y:auto;">
+                <h4 style="color:#ffa500;">📐 HoughCircles 圆环检测 (unit=3/5/6)</h4>
+                <div>hc_param1: <span id=v_hc_param1 style="color:#0ff;">100</span>
+                  <input type=range id=hc_param1 min=30 max=300 value=100 oninput="updateParam(this.id,this.value)"></div>
+                <div>hc_param2: <span id=v_hc_param2 style="color:#0ff;">0.95</span>
+                  <input type=range id=hc_param2 min=0.80 max=0.99 step=0.01 value=0.95 oninput="updateParam(this.id,this.value)"></div>
+                <div>hc_minRadius: <span id=v_hc_minRadius style="color:#0ff;">15</span>
+                  <input type=range id=hc_minRadius min=5 max=60 value=15 oninput="updateParam(this.id,this.value)"></div>
+                <div>hc_maxRadius: <span id=v_hc_maxRadius style="color:#0ff;">70</span>
+                  <input type=range id=hc_maxRadius min=20 max=200 value=70 oninput="updateParam(this.id,this.value)"></div>
+                <div>hc_minDist: <span id=v_hc_minDist style="color:#0ff;">50</span>
+                  <input type=range id=hc_minDist min=10 max=120 value=50 oninput="updateParam(this.id,this.value)"></div>
+                <h4 style="color:#ff4444;">🔴 红色 HSV (unit=1/2/4/8)</h4>
+                <div>H1: <span id=v_red1_H_low style="color:#f88;">156</span>-<span id=v_red1_H_high style="color:#f88;">180</span>
+                  <input type=range id=red1_H_low min=140 max=180 value=156 oninput="updateParam(this.id,this.value)">
+                  <input type=range id=red1_H_high min=170 max=180 value=180 oninput="updateParam(this.id,this.value)"></div>
+                <div>H2: <span id=v_red2_H_low style="color:#f88;">0</span>-<span id=v_red2_H_high style="color:#f88;">6</span>
+                  <input type=range id=red2_H_low min=0 max=10 value=0 oninput="updateParam(this.id,this.value)">
+                  <input type=range id=red2_H_high min=0 max=10 value=6 oninput="updateParam(this.id,this.value)"></div>
+                <div>S: <span id=v_red1_S_low style="color:#f88;">60</span>-<span id=v_red1_S_high style="color:#f88;">255</span>
+                  <input type=range id=red1_S_low min=20 max=200 value=60 oninput="updateParam(this.id,this.value)"></div>
+                <div>V: <span id=v_red1_V_low style="color:#f88;">60</span>-<span id=v_red1_V_high style="color:#f88;">255</span>
+                  <input type=range id=red1_V_low min=20 max=200 value=60 oninput="updateParam(this.id,this.value)"></div>
+                <h4 style="color:#4444ff;">🔵 蓝色 HSV (unit=1/2/4/8)</h4>
+                <div>H: <span id=v_blue_H_low style="color:#88f;">100</span>-<span id=v_blue_H_high style="color:#88f;">124</span>
+                  <input type=range id=blue_H_low min=80 max=120 value=100 oninput="updateParam(this.id,this.value)">
+                  <input type=range id=blue_H_high min=110 max=140 value=124 oninput="updateParam(this.id,this.value)"></div>
+                <div>S: <span id=v_blue_S_low style="color:#88f;">100</span>
+                  <input type=range id=blue_S_low min=30 max=200 value=100 oninput="updateParam(this.id,this.value)"></div>
+                <div>V: <span id=v_blue_V_low style="color:#88f;">45</span>
+                  <input type=range id=blue_V_low min=20 max=150 value=45 oninput="updateParam(this.id,this.value)"></div>
+                <h4 style="color:#44ff44;">🟢 绿色 HSV (unit=1/2/4/8)</h4>
+                <div>H: <span id=v_green_H_low style="color:#8f8;">38</span>-<span id=v_green_H_high style="color:#8f8;">90</span>
+                  <input type=range id=green_H_low min=20 max=60 value=38 oninput="updateParam(this.id,this.value)">
+                  <input type=range id=green_H_high min=60 max=100 value=90 oninput="updateParam(this.id,this.value)"></div>
+                <div>S: <span id=v_green_S_low style="color:#8f8;">80</span>
+                  <input type=range id=green_S_low min=30 max=200 value=80 oninput="updateParam(this.id,this.value)"></div>
+                <div>V: <span id=v_green_V_low style="color:#8f8;">45</span>
+                  <input type=range id=green_V_low min=20 max=150 value=45 oninput="updateParam(this.id,this.value)"></div>
+                <h4 style="color:#fff;">📏 最小面积阈值</h4>
+                <div>size_1: <span id=v_size_1 style="color:#0ff;">2000</span>
+                  <input type=range id=size_1 min=500 max=6000 step=100 value=2000 oninput="updateParam(this.id,this.value)"></div>
+                <div>size_2: <span id=v_size_2 style="color:#0ff;">4000</span>
+                  <input type=range id=size_2 min=1000 max=10000 step=100 value=4000 oninput="updateParam(this.id,this.value)"></div>
+                <div>size_4: <span id=v_size_4 style="color:#0ff;">3000</span>
+                  <input type=range id=size_4 min=1000 max=8000 step=100 value=3000 oninput="updateParam(this.id,this.value)"></div>
+                <div>size_8: <span id=v_size_8 style="color:#0ff;">2000</span>
+                  <input type=range id=size_8 min=500 max=6000 step=100 value=2000 oninput="updateParam(this.id,this.value)"></div>
+                <div style="margin-top:16px; text-align:center;">
+                  <button onclick="saveParamsBtn()" style="background:#2ecc71; color:#111; font-weight:bold; border:0; border-radius:4px; padding:8px 20px; font-size:15px; cursor:pointer; margin:4px;">💾 保存参数到文件</button>
+                  <button onclick="resetParamsBtn()" style="background:#e74c3c; color:#fff; border:0; border-radius:4px; padding:8px 20px; font-size:15px; cursor:pointer; margin:4px;">↺ 恢复默认</button>
+                </div>
+                </div>
+            </details>
             <img src="/video_feed" style="max-width:100%; border:2px solid green;">
         </body>
     </html>
@@ -783,6 +969,51 @@ def set_mode():
         unit = 0
         unit_target = 0
     return jsonify(success=True, unit=unit, unit_target=unit_target)
+
+@app.route('/get_params')
+def get_params():
+    return jsonify(params)
+
+@app.route('/set_param', methods=['POST'])
+def set_param():
+    data = request.get_json(silent=True) or {}
+    key = data.get('key', '')
+    if key in params:
+        params[key] = type(params[key])(data['value'])
+        save_params()
+        return jsonify(success=True, key=key, value=params[key])
+    return jsonify(success=False, message='unknown key'), 400
+
+@app.route('/save_params', methods=['POST'])
+def save_params_api():
+    save_params()
+    return jsonify(success=True, file=str(PARAMS_FILE))
+
+@app.route('/reset_params', methods=['POST'])
+def reset_params_api():
+    if PARAMS_FILE.exists():
+        PARAMS_FILE.unlink()
+    defaults = {
+        'hc_param1': 100, 'hc_param2': 0.95,
+        'hc_minRadius': 15, 'hc_maxRadius': 70, 'hc_minDist': 50,
+        'red1_H_low': 156, 'red1_H_high': 180,
+        'red1_S_low': 60, 'red1_S_high': 255,
+        'red1_V_low': 60, 'red1_V_high': 255,
+        'red2_H_low': 0, 'red2_H_high': 6,
+        'red2_S_low': 60, 'red2_S_high': 255,
+        'red2_V_low': 60, 'red2_V_high': 255,
+        'blue_H_low': 100, 'blue_H_high': 124,
+        'blue_S_low': 100, 'blue_S_high': 255,
+        'blue_V_low': 45, 'blue_V_high': 255,
+        'green_H_low': 38, 'green_H_high': 90,
+        'green_S_low': 80, 'green_S_high': 255,
+        'green_V_low': 45, 'green_V_high': 255,
+        'size_1': 2000, 'size_2': 4000,
+        'size_4': 3000, 'size_8': 2000,
+    }
+    for k, v in defaults.items():
+        params[k] = v
+    return jsonify(success=True)
 
 def generate_frames():
     global shared_frame
@@ -859,6 +1090,7 @@ def stop_web_server():
 if __name__ == "__main__":
     video = None
     try:
+        load_params()
         init_boot_log()
         boot_log("程序启动")
         start_serial_threads()
@@ -980,13 +1212,13 @@ if __name__ == "__main__":
                 try:
                     poz_x0, poz_y0 = None, None
                     if unit_target == 1:
-                        poz_x0, poz_y0 = find_color_center(erode_hsv, 'red', 4000)
+                        poz_x0, poz_y0 = find_color_center(erode_hsv, 'red', params['size_2'])
                         send[2] = 0x01
                     elif unit_target == 2:
-                        poz_x0, poz_y0 = find_color_center(erode_hsv, 'green', 4000)
+                        poz_x0, poz_y0 = find_color_center(erode_hsv, 'green', params['size_2'])
                         send[2] = 0x02
                     elif unit_target == 3:
-                        poz_x0, poz_y0 = find_color_center(erode_hsv, 'blue', 4000)
+                        poz_x0, poz_y0 = find_color_center(erode_hsv, 'blue', params['size_2'])
                         send[2] = 0x03
 
                     if poz_x0 is not None and poz_y0 is not None:
@@ -1033,6 +1265,8 @@ if __name__ == "__main__":
                         qy3 = int(x3[1][0])
 
                         y_diff = normalize_z(qy1 - qy3)
+                        coarse_cx = qx2
+                        coarse_cy = qy2
 
                         cv2.putText(img0, f"Diff(L-R): {y_diff}", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
 
@@ -1053,9 +1287,9 @@ if __name__ == "__main__":
                 if loop_counter % 1 == 0:
                     print(">>> 正在进行码垛定位，寻找蓝绿红物料 (Unit=4)...")
                 try:
-                    poz_x1, poz_y1 = find_color_center(erode_hsv, 'blue', 3000)
-                    poz_x2, poz_y2 = find_color_center(erode_hsv, 'green', 3000)
-                    poz_x3, poz_y3 = find_color_center(erode_hsv, 'red', 3000)
+                    poz_x1, poz_y1 = find_color_center(erode_hsv, 'blue', params['size_4'])
+                    poz_x2, poz_y2 = find_color_center(erode_hsv, 'green', params['size_4'])
+                    poz_x3, poz_y3 = find_color_center(erode_hsv, 'red', params['size_4'])
 
                     if poz_x1:
                         cv2.circle(img0, (poz_x1, poz_y1), 10, (0, 255, 255), 2)
@@ -1129,13 +1363,57 @@ if __name__ == "__main__":
                 except Exception:
                     pass
 
+            elif unit == 6:
+                if loop_counter % 30 == 0:
+                    print(">>> 正在进行色环细校准 (Unit=6)...")
+                try:
+                    poz_x2, poz_y2 = find_best_circle(img0)
+                    use_coarse = False
+                    if poz_x2 is not None and poz_y2 is not None:
+                        if coarse_cx is not None:
+                            dist = ((poz_x2 - coarse_cx)**2 + (poz_y2 - coarse_cy)**2) ** 0.5
+                            if dist > 30:
+                                print(f"[FineCalib] 圆环偏离粗校准中心({dist:.0f}px)，回退到粗校准坐标")
+                                poz_x2, poz_y2 = coarse_cx, coarse_cy
+                                use_coarse = True
+                    else:
+                        if coarse_cx is not None:
+                            poz_x2, poz_y2 = coarse_cx, coarse_cy
+                            use_coarse = True
+                            print("[FineCalib] 未检测到圆环，回退到粗校准坐标")
+                        else:
+                            poz_x2, poz_y2 = 320, 240
+                            use_coarse = True
+                            print("[FineCalib] 未检测到圆环，回退到摄像头中心")
+                    z2 = np.array([[poz_x2], [poz_y2]], dtype=np.float32)
+                    x2 = kalman_filter_2(z2)
+                    qx2, qy2 = int(x2[0][0]), int(x2[1][0])
+                    y_diff = normalize_z(0)
+                    cv2.circle(img0, (qx2, qy2), 6, (0, 255, 255), -1)
+                    color = (0, 255, 255) if not use_coarse else (0, 165, 255)
+                    label = "Fine" if not use_coarse else "Fallback"
+                    cv2.putText(img0, f"{label} Target: ({qx2},{qy2})", (qx2 + 15, qy2), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+                    cv2.putText(img0, "Fine Calib: y_diff=0", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                    xH, xL = u16_be(qx2)
+                    yH, yL = u16_be(qy2)
+                    zH, zL = i16_be(y_diff)
+                    FH = send_target_packet(0x06, [xH, xL, yH, yL, zH, zL], qx2, qy2, y_diff)
+                    if FH is not None:
+                        sent_this_frame = True
+                        if loop_counter % 15 == 0:
+                            hex_str = ' '.join([f"{b:02X}" for b in FH])
+                            mode_tag = "✅" if not use_coarse else "⚠️"
+                            print(f"{mode_tag} [色环细校准] 中心:({qx2}, {qy2}) | 倾斜:{y_diff} | 已发串口: [{hex_str}]")
+                except Exception:
+                    pass
+
             elif unit == 8:
                 if loop_counter % 1 == 0:
                     print(">>> 正在进行抓取校准与排序，寻找蓝绿红物料 (Unit=8)...")
                 try:
-                    poz_x1, poz_y1 = find_color_center(erode_hsv, 'blue', 2000)
-                    poz_x2, poz_y2 = find_color_center(erode_hsv, 'green', 2000)
-                    poz_x3, poz_y3 = find_color_center(erode_hsv, 'red', 2000)
+                    poz_x1, poz_y1 = find_color_center(erode_hsv, 'blue', params['size_8'])
+                    poz_x2, poz_y2 = find_color_center(erode_hsv, 'green', params['size_8'])
+                    poz_x3, poz_y3 = find_color_center(erode_hsv, 'red', params['size_8'])
 
                     if poz_x1:
                         cv2.circle(img0, (poz_x1, poz_y1), 10, (0, 255, 255), 2)
@@ -1201,7 +1479,51 @@ if __name__ == "__main__":
                 except Exception:
                     pass
 
-            # ---------------- 你的原版业务逻辑结束 ----------------
+            elif unit == 6:
+                if loop_counter % 30 == 0:
+                    print(">>> 正在进行色环细校准 (Unit=6)...")
+                try:
+                    poz_x2, poz_y2 = find_best_circle(img0)
+                    use_coarse = False
+                    if poz_x2 is not None and poz_y2 is not None:
+                        if coarse_cx is not None:
+                            dist = ((poz_x2 - coarse_cx)**2 + (poz_y2 - coarse_cy)**2) ** 0.5
+                            if dist > 30:
+                                print(f"[FineCalib] 圆环偏离粗校准中心({dist:.0f}px)，回退到粗校准坐标")
+                                poz_x2, poz_y2 = coarse_cx, coarse_cy
+                                use_coarse = True
+                    else:
+                        if coarse_cx is not None:
+                            poz_x2, poz_y2 = coarse_cx, coarse_cy
+                            use_coarse = True
+                            print("[FineCalib] 未检测到圆环，回退到粗校准坐标")
+                        else:
+                            poz_x2, poz_y2 = 320, 240
+                            use_coarse = True
+                            print("[FineCalib] 未检测到圆环，回退到摄像头中心")
+                    z2 = np.array([[poz_x2], [poz_y2]], dtype=np.float32)
+                    x2 = kalman_filter_2(z2)
+                    qx2, qy2 = int(x2[0][0]), int(x2[1][0])
+                    y_diff = normalize_z(0)
+                    cv2.circle(img0, (qx2, qy2), 6, (0, 255, 255), -1)
+                    color = (0, 255, 255) if not use_coarse else (0, 165, 255)
+                    label = "Fine" if not use_coarse else "Fallback"
+                    cv2.putText(img0, f"{label} Target: ({qx2},{qy2})", (qx2 + 15, qy2), cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+                    cv2.putText(img0, "Fine Calib: y_diff=0", (10, 70), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 255), 2)
+                    xH, xL = u16_be(qx2)
+                    yH, yL = u16_be(qy2)
+                    zH, zL = i16_be(y_diff)
+                    FH = send_target_packet(0x06, [xH, xL, yH, yL, zH, zL], qx2, qy2, y_diff)
+                    if FH is not None:
+                        sent_this_frame = True
+                        if loop_counter % 15 == 0:
+                            hex_str = ' '.join([f"{b:02X}" for b in FH])
+                            mode_tag = "✅" if not use_coarse else "⚠️"
+                            print(f"{mode_tag} [色环细校准] 中心:({qx2}, {qy2}) | 倾斜:{y_diff} | 已发串口: [{hex_str}]")
+                except Exception:
+                    pass
+
+            # ---------------- 原版业务逻辑结束 ----------------
             finish_frame_tracking(sent_this_frame, unit)
             draw_debug_overlay(img0, fps_smooth, undistorter.status, frame_size_ok)
 
